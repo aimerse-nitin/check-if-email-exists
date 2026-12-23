@@ -7,9 +7,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "==> Installing required packages (docker, ufw, dnsutils, netcat-openbsd)..."
+echo "==> Installing required packages (docker, ufw, fail2ban, unattended-upgrades, dnsutils, netcat-openbsd)..."
 sudo apt-get update -y
-sudo apt-get install -y git ufw dnsutils netcat-openbsd curl ca-certificates
+sudo apt-get install -y git ufw fail2ban unattended-upgrades dnsutils netcat-openbsd curl ca-certificates
 
 if ! command -v docker >/dev/null 2>&1; then
   sudo apt-get install -y docker.io
@@ -49,11 +49,69 @@ fi
 echo "==> Configuring UFW firewall..."
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
-sudo ufw allow 22/tcp
+sudo ufw delete allow 22/tcp >/dev/null 2>&1 || true
+sudo ufw limit 22/tcp
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 sudo ufw --force enable
 sudo ufw status verbose
+
+echo "==> Configuring SSH, Fail2ban, unattended-upgrades, and kernel sysctl hardening..."
+cat <<'EOF' | sudo tee /etc/sysctl.d/99-hardening.conf >/dev/null
+net.ipv4.tcp_syncookies = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv6.conf.all.accept_source_route = 0
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+net.ipv4.conf.all.rp_filter = 1
+EOF
+sudo sysctl --system >/dev/null
+
+SSH_PASS_AUTH="yes"
+if [[ -s "/home/${USER}/.ssh/authorized_keys" ]]; then
+  SSH_PASS_AUTH="no"
+  echo "OK: SSH public key detected; disabling SSH PasswordAuthentication."
+else
+  echo "WARNING: /home/${USER}/.ssh/authorized_keys is empty; keeping PasswordAuthentication enabled with Fail2ban."
+  echo "         Add your SSH public key to ~/.ssh/authorized_keys and re-run setup-ubuntu.sh to lock SSH to keys only."
+fi
+
+cat <<EOF | sudo tee /etc/ssh/sshd_config.d/99-hardening.conf >/dev/null
+PermitRootLogin no
+MaxAuthTries 3
+LoginGraceTime 20
+PermitEmptyPasswords no
+PasswordAuthentication ${SSH_PASS_AUTH}
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding no
+ClientAliveInterval 300
+ClientAliveCountMax 2
+AllowUsers ${USER}
+EOF
+sudo sshd -t
+sudo systemctl reload ssh || sudo systemctl restart ssh
+
+cat <<'EOF' | sudo tee /etc/fail2ban/jail.d/99-sshd.conf >/dev/null
+[sshd]
+enabled = true
+port = ssh
+backend = auto
+maxretry = 3
+findtime = 10m
+bantime = 24h
+bantime.increment = true
+EOF
+sudo systemctl enable --now fail2ban
+sudo systemctl restart fail2ban
+sudo dpkg-reconfigure -f noninteractive unattended-upgrades >/dev/null 2>&1 || true
 
 if [[ ! -f .env ]]; then
   echo "ERROR: $SCRIPT_DIR/.env does not exist yet."

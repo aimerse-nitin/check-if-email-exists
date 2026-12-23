@@ -3,5 +3,15 @@
 	@denied not remote_ip {$ALLOWED_CLIENT_IPS}
 	respond @denied "Forbidden" 403
 
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		X-Permitted-Cross-Domain-Policies "none"
+		Cache-Control "no-store"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+
 	reverse_proxy reacher:8080
 }

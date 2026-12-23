@@ -20,6 +20,12 @@ services:
     #   dockerfile: backend/Dockerfile
     restart: unless-stopped
     shm_size: "512m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2048m
     environment:
       PORT: "8080"
       RUST_LOG: "${RUST_LOG:-reacher=info}"
@@ -48,6 +54,14 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
     depends_on:
       reacher:
         condition: service_healthy
