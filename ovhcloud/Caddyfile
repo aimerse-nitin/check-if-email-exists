@@ -1,7 +1,24 @@
 {$WORKER_DOMAIN} {
-	# Reject any client outside the allowlisted AWS Coolify IP(s)
+	# 1. Reject any client outside the allowlisted AWS EC2 IPs
 	@denied not remote_ip {$ALLOWED_CLIENT_IPS}
 	respond @denied "Forbidden" 403
+
+	# 2. Allow only POST /v1/check_email and GET /version (block unthrottled /v0/* and bulk routes)
+	@disallowed_route {
+		not {
+			method POST
+			path /v1/check_email
+		}
+		not {
+			method GET
+			path /version
+		}
+	}
+	respond @disallowed_route "Forbidden" 403
+
+	# 3. Require secret header presence at edge before reaching backend
+	@missing_secret not header x-reacher-secret *
+	respond @missing_secret "{\"error\":\"unauthorized\"}" 401
 
 	header {
 		-Server

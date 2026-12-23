@@ -54,6 +54,9 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     cap_drop:
       - ALL
     cap_add:

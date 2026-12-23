@@ -69,11 +69,18 @@ struct CreateBulkResponseBody {
 	job_id: i32,
 }
 
-/// handles input, creates db entry for job and tasks for verification
+/// Filter client-supplied overrides when allow_client_overrides is disabled.
 async fn create_bulk_request(
+	config: Arc<BackendConfig>,
 	conn_pool: Pool<Postgres>,
-	body: CreateBulkRequestBody,
+	mut body: CreateBulkRequestBody,
 ) -> Result<impl warp::Reply, warp::Rejection> {
+	if !config.allow_client_overrides {
+		body.proxy = None;
+		body.hello_name = None;
+		body.from_email = None;
+		body.smtp_ports = None;
+	}
 	if body.input.is_empty() {
 		return Err(BulkError::EmptyInput.into());
 	}
@@ -122,7 +129,8 @@ pub fn create_bulk_job(
 ) -> impl Filter<Extract = (impl warp::Reply,), Error = warp::Rejection> + Clone {
 	warp::path!("v0" / "bulk")
 		.and(warp::post())
-		.and(check_header(config))
+		.and(check_header(Arc::clone(&config)))
+		.and(crate::http::v0::check_email::post::with_config(config))
 		.and(with_db(o))
 		// When accepting a body, we want a JSON body (and to reject huge
 		// payloads)...

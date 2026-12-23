@@ -10,7 +10,7 @@ use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::{distributions::Alphanumeric, Rng, SeedableRng};
 use std::iter;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufStream};
 use tokio::net::{lookup_host, TcpStream};
@@ -136,6 +136,73 @@ async fn connect_to_socks5_proxy(
 	Ok(socks_stream)
 }
 
+/// Returns true only for globally routable public IPs (rejects loopback, RFC1918,
+/// link-local / metadata 169.254.0.0/16, CGNAT 100.64.0.0/10, ULA fc00::/7, multicast, etc.).
+pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
+	match ip {
+		IpAddr::V4(v4) => is_public_ipv4(v4),
+		IpAddr::V6(v6) => is_public_ipv6(v6),
+	}
+}
+
+fn is_public_ipv4(v4: Ipv4Addr) -> bool {
+	if v4.is_unspecified()
+		|| v4.is_loopback()
+		|| v4.is_private()
+		|| v4.is_link_local()
+		|| v4.is_broadcast()
+		|| v4.is_multicast()
+		|| v4.is_documentation()
+	{
+		return false;
+	}
+	let o = v4.octets();
+	// 0.0.0.0/8 ("this network")
+	if o[0] == 0 {
+		return false;
+	}
+	// 100.64.0.0/10 (Carrier-Grade NAT RFC 6598)
+	if o[0] == 100 && (o[1] & 0xc0) == 64 {
+		return false;
+	}
+	// 192.0.0.0/24 (IETF Protocol Assignments)
+	if o[0] == 192 && o[1] == 0 && o[2] == 0 {
+		return false;
+	}
+	// 198.18.0.0/15 (Benchmarking)
+	if o[0] == 198 && (o[1] & 0xfe) == 18 {
+		return false;
+	}
+	// 240.0.0.0/4 (Reserved for future use)
+	if o[0] >= 240 {
+		return false;
+	}
+	true
+}
+
+fn is_public_ipv6(v6: Ipv6Addr) -> bool {
+	if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+		return is_public_ipv4(mapped_v4);
+	}
+	if v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() {
+		return false;
+	}
+	let segs = v6.segments();
+	// fc00::/7 (Unique Local Address)
+	if (segs[0] & 0xfe00) == 0xfc00 {
+		return false;
+	}
+	// fe80::/10 (Link-Local)
+	if (segs[0] & 0xffc0) == 0xfe80 {
+		return false;
+	}
+	// 2001:db8::/32 (Documentation)
+	if segs[0] == 0x2001 && segs[1] == 0x0db8 {
+		return false;
+	}
+	true
+}
+
 /// Connect to an SMTP host and return the configured client transport.
 async fn connect_to_smtp_host(
 	to_email: &EmailAddress,
@@ -159,9 +226,22 @@ async fn connect_to_smtp_host(
 			BufStream::new(Box::new(socks_stream) as Box<dyn AsyncReadWrite>)
 		}
 		None => {
-			let tcp_stream =
-				TcpStream::connect(format!("{}:{}", clean_host, verif_method.config.smtp_port))
-					.await?;
+			let mut addrs: Vec<SocketAddr> =
+				lookup_host((clean_host.as_str(), verif_method.config.smtp_port))
+					.await?
+					.collect();
+			if !cfg!(test) {
+				addrs.retain(|addr| is_public_ip(addr.ip()));
+			}
+			let target_addr = addrs.into_iter().next().ok_or_else(|| {
+				std::io::Error::new(
+					std::io::ErrorKind::PermissionDenied,
+					format!(
+						"Refused SMTP connection: no public IP resolved for host {clean_host}"
+					),
+				)
+			})?;
+			let tcp_stream = TcpStream::connect(target_addr).await?;
 			BufStream::new(Box::new(tcp_stream) as Box<dyn AsyncReadWrite>)
 		}
 	};
@@ -954,5 +1034,25 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(server.await.unwrap(), ("mx.example.org".into(), 25));
+	}
+
+	#[test]
+	fn is_public_ip_blocks_private_loopback_and_metadata() {
+		assert!(!is_public_ip("127.0.0.1".parse().unwrap()));
+		assert!(!is_public_ip("10.0.0.1".parse().unwrap()));
+		assert!(!is_public_ip("172.16.0.5".parse().unwrap()));
+		assert!(!is_public_ip("192.168.1.1".parse().unwrap()));
+		assert!(!is_public_ip("169.254.169.254".parse().unwrap()));
+		assert!(!is_public_ip("100.64.0.1".parse().unwrap()));
+		assert!(!is_public_ip("0.0.0.0".parse().unwrap()));
+		assert!(!is_public_ip("::1".parse().unwrap()));
+		assert!(!is_public_ip("fc00::1".parse().unwrap()));
+		assert!(!is_public_ip("fe80::1".parse().unwrap()));
+		assert!(!is_public_ip("::ffff:127.0.0.1".parse().unwrap()));
+		assert!(!is_public_ip("::ffff:169.254.169.254".parse().unwrap()));
+
+		assert!(is_public_ip("8.8.8.8".parse().unwrap()));
+		assert!(is_public_ip("172.217.194.26".parse().unwrap()));
+		assert!(is_public_ip("2404:6800:4003:c04::1a".parse().unwrap()));
 	}
 }

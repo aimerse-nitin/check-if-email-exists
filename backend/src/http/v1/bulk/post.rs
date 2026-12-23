@@ -60,7 +60,11 @@ async fn http_handler(
 	.map_err(ReacherResponseError::from)?;
 
 	let n = body.input.len();
-	let webhook = body.webhook.clone();
+	let webhook = if config.allow_client_overrides {
+		body.webhook.clone()
+	} else {
+		None
+	};
 	let stream = futures::stream::iter(body.input.into_iter());
 
 	let properties = BasicProperties::default()

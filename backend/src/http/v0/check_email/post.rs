@@ -27,27 +27,41 @@ pub struct CheckEmailRequest {
 
 impl CheckEmailRequest {
 	pub fn to_check_email_input(&self, config: Arc<BackendConfig>) -> CheckEmailInput {
-		let hello_name = self
-			.hello_name
-			.clone()
-			.unwrap_or_else(|| config.hello_name.clone());
-		let from_email = self
-			.from_email
-			.clone()
-			.unwrap_or_else(|| config.from_email.clone());
-		let smtp_timeout = self
-			.smtp_timeout
-			.or_else(|| config.smtp_timeout.map(Duration::from_secs));
-		let smtp_port = self.smtp_port.unwrap_or(25);
+		let allow_overrides = config.allow_client_overrides;
+		let hello_name = if allow_overrides {
+			self.hello_name
+				.clone()
+				.unwrap_or_else(|| config.hello_name.clone())
+		} else {
+			config.hello_name.clone()
+		};
+		let from_email = if allow_overrides {
+			self.from_email
+				.clone()
+				.unwrap_or_else(|| config.from_email.clone())
+		} else {
+			config.from_email.clone()
+		};
+		let smtp_timeout = if allow_overrides {
+			self.smtp_timeout
+				.or_else(|| config.smtp_timeout.map(Duration::from_secs))
+		} else {
+			config.smtp_timeout.map(Duration::from_secs)
+		};
+		let smtp_port = if allow_overrides {
+			self.smtp_port.unwrap_or(25)
+		} else {
+			25
+		};
 		let retries = 1;
 
-		// The current behavior is a bit complex. If the proxy field is present,
-		// we force use the proxy for all the verifications. If the proxy field is
-		// not present, we use the default configuration for all the verifications.
-		//
-		// If the proxy field is unset, but one of the other fields (from_email,
-		// hello_name, smtp_timeout, smtp_port) is set, we ignore those fields.
-		let mut verif_method = if let Some(proxy) = &self.proxy {
+		let effective_proxy = if allow_overrides {
+			self.proxy.as_ref()
+		} else {
+			None
+		};
+
+		let mut verif_method = if let Some(proxy) = effective_proxy {
 			VerifMethod::new_with_same_config_for_all(
 				Some(proxy.clone()),
 				hello_name.clone(),
@@ -60,27 +74,28 @@ impl CheckEmailRequest {
 			config.get_verif_method()
 		};
 
-		// Also support backward compatibility of the *_verif_method fields, which
-		// override the verif_method.
-		if let Some(yahoo_verif_method) = &self.yahoo_verif_method {
-			verif_method.yahoo = yahoo_verif_method.to_yahoo_verif_method(
-				self.proxy.is_some(),
-				hello_name.clone(),
-				from_email.clone(),
-				smtp_timeout,
-				smtp_port,
-				retries,
-			);
-		}
-		if let Some(hotmailb2c_verif_method) = &self.hotmailb2c_verif_method {
-			verif_method.hotmailb2c = hotmailb2c_verif_method.to_hotmailb2c_verif_method(
-				self.proxy.is_some(),
-				hello_name,
-				from_email,
-				smtp_timeout,
-				smtp_port,
-				retries,
-			);
+		// Backward-compatibility overrides require allow_client_overrides.
+		if allow_overrides {
+			if let Some(yahoo_verif_method) = &self.yahoo_verif_method {
+				verif_method.yahoo = yahoo_verif_method.to_yahoo_verif_method(
+					effective_proxy.is_some(),
+					hello_name.clone(),
+					from_email.clone(),
+					smtp_timeout,
+					smtp_port,
+					retries,
+				);
+			}
+			if let Some(hotmailb2c_verif_method) = &self.hotmailb2c_verif_method {
+				verif_method.hotmailb2c = hotmailb2c_verif_method.to_hotmailb2c_verif_method(
+					effective_proxy.is_some(),
+					hello_name,
+					from_email,
+					smtp_timeout,
+					smtp_port,
+					retries,
+				);
+			}
 		}
 
 		CheckEmailInput {
@@ -101,16 +116,27 @@ async fn http_handler(
 ) -> Result<impl warp::Reply, warp::Rejection> {
 	// The to_email field must be present
 	if body.to_email.is_empty() {
-		Err(
+		return Err(
 			ReacherResponseError::new(http::StatusCode::BAD_REQUEST, "to_email field is required.")
 				.into(),
-		)
-	} else {
-		// Run the future to check an email.
-		Ok(warp::reply::json(
-			&check_email(&body.to_check_email_input(Arc::clone(&config))).await,
-		))
+		);
 	}
+
+	let throttle_manager = config.get_throttle_manager();
+	if let Some(throttle_result) = throttle_manager.check_throttle().await {
+		return Err(ReacherResponseError::new(
+			http::StatusCode::TOO_MANY_REQUESTS,
+			format!(
+				"Rate limit {} exceeded, please wait {:?}",
+				throttle_result.limit_type, throttle_result.delay
+			),
+		)
+		.into());
+	}
+
+	let out = check_email(&body.to_check_email_input(Arc::clone(&config))).await;
+	throttle_manager.increment_counters().await;
+	Ok(warp::reply::json(&out))
 }
 
 /// Create the `POST /check_email` endpoint.
@@ -135,4 +161,44 @@ pub fn with_config(
 	config: Arc<BackendConfig>,
 ) -> impl Filter<Extract = (Arc<BackendConfig>,), Error = std::convert::Infallible> + Clone {
 	warp::any().map(move || Arc::clone(&config))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use check_if_email_exists::smtp::verif_method::EverythingElseVerifMethod;
+
+	#[test]
+	fn client_overrides_ignored_by_default() {
+		let mut cfg = BackendConfig::empty();
+		cfg.from_email = "bounce-check@ovh-mx1.gosendnow.com".into();
+		cfg.hello_name = "ovh-mx1.gosendnow.com".into();
+		cfg.smtp_timeout = Some(12);
+
+		let req = CheckEmailRequest {
+			to_email: "alice@example.com".into(),
+			from_email: Some("spoofed@victim.com".into()),
+			hello_name: Some("evil.example".into()),
+			smtp_port: Some(3306),
+			proxy: Some(CheckEmailInputProxy {
+				host: "127.0.0.1".into(),
+				port: 1080,
+				username: None,
+				password: None,
+				timeout_ms: None,
+			}),
+			..Default::default()
+		};
+
+		let input = req.to_check_email_input(Arc::new(cfg));
+		match input.verif_method.everything_else {
+			EverythingElseVerifMethod::Smtp(smtp) => {
+				assert_eq!(smtp.from_email, "bounce-check@ovh-mx1.gosendnow.com");
+				assert_eq!(smtp.hello_name, "ovh-mx1.gosendnow.com");
+				assert_eq!(smtp.smtp_port, 25);
+				assert!(smtp.proxy.is_none());
+			}
+			_ => panic!("expected Smtp verif_method"),
+		}
+	}
 }

@@ -48,6 +48,10 @@ pub struct BackendConfig {
 	pub http_port: u16,
 	/// Shared secret between a trusted client and the backend.
 	pub header_secret: Option<String>,
+	/// Allow per-request overrides (proxy, custom SMTP port, from_email, hello_name, webhooks).
+	/// Disabled by default to prevent SSRF and identity spoofing.
+	#[serde(default)]
+	pub allow_client_overrides: bool,
 	/// Sentry DSN to report errors to
 	pub sentry_dsn: Option<String>,
 
@@ -86,6 +90,7 @@ impl BackendConfig {
 			http_host: "127.0.0.1".to_string(),
 			http_port: 8080,
 			header_secret: None,
+			allow_client_overrides: false,
 			sentry_dsn: None,
 			worker: WorkerConfig::default(),
 			storage: Some(StorageConfig::Noop),

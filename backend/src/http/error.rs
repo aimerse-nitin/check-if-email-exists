@@ -121,6 +121,10 @@ impl From<reqwest::Error> for ReacherResponseError {
 pub async fn handle_rejection(err: warp::Rejection) -> Result<impl warp::Reply, warp::Rejection> {
 	if let Some(err) = err.find::<ReacherResponseError>() {
 		error!(target: LOG_TARGET, code=?err.code, message=?err.to_string(), "Request rejected");
+		if err.code.is_server_error() {
+			let safe_err = ReacherResponseError::new(err.code, "Internal server error");
+			return Ok((warp::reply::with_status(warp::reply::json(&safe_err), err.code),));
+		}
 		Ok((warp::reply::with_status(warp::reply::json(err), err.code),))
 	} else {
 		Err(err)
