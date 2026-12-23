@@ -1,0 +1,67 @@
+# =============================================================================
+# check-if-email-exists (Reacher Backend) — OVHcloud APAC VPS Stack
+# (Singapore SGP VPS-2 / Mumbai YNM VPS-1)
+#
+# Public-safe template: zero credentials or real IPs committed here.
+# Copy .env.example to .env on the OVHcloud VPS before running:
+#   docker compose up -d
+# =============================================================================
+
+services:
+  reacher:
+    # Uses the prebuilt multi-arch image by default (deploys in seconds).
+    # To build directly from this forked repo instead (recommended if you need
+    # unreleased master fixes such as Yahoo signup-validate #1691), comment
+    # `image:` and uncomment `build:` below (8 GB RAM VPS-2 builds cleanly;
+    # on 4 GB RAM VPS-1 add >=4 GB swap first).
+    image: ${REACHER_IMAGE:-reacherhq/backend:latest}
+    # build:
+    #   context: ..
+    #   dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    shm_size: "512m"
+    environment:
+      PORT: "8080"
+      RUST_LOG: "${RUST_LOG:-reacher=info}"
+      RCH__BACKEND_NAME: "${RCH__BACKEND_NAME:-ovh-sg-vps2}"
+      RCH__HTTP_HOST: "0.0.0.0"
+      RCH__HTTP_PORT: "8080"
+      RCH__HEADER_SECRET: "${RCH__HEADER_SECRET}"
+      RCH__HELLO_NAME: "${RCH__HELLO_NAME}"
+      RCH__FROM_EMAIL: "${RCH__FROM_EMAIL}"
+      RCH__SMTP_TIMEOUT: "${RCH__SMTP_TIMEOUT:-12}"
+      # Server-side throttle enforced natively on POST /v1/check_email
+      RCH__THROTTLE__MAX_REQUESTS_PER_SECOND: "${RCH__THROTTLE__MAX_REQUESTS_PER_SECOND:-1}"
+      RCH__THROTTLE__MAX_REQUESTS_PER_MINUTE: "${RCH__THROTTLE__MAX_REQUESTS_PER_MINUTE:-15}"
+      RCH__THROTTLE__MAX_REQUESTS_PER_HOUR: "${RCH__THROTTLE__MAX_REQUESTS_PER_HOUR:-600}"
+      RCH__THROTTLE__MAX_REQUESTS_PER_DAY: "${RCH__THROTTLE__MAX_REQUESTS_PER_DAY:-12000}"
+      RCH__WORKER__ENABLE: "false"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/version >/dev/null 2>&1 || curl -fsS http://127.0.0.1:8080/version >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      reacher:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      WORKER_DOMAIN: "${WORKER_DOMAIN}"
+      ALLOWED_CLIENT_IPS: "${ALLOWED_CLIENT_IPS}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
