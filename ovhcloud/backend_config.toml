@@ -1,0 +1,44 @@
+# Production backend configuration for OVHcloud SMTP / API verification node.
+# Sensitive values (header_secret, hello_name, from_email, throttle) are
+# supplied at runtime via RCH__* environment variables in .env.
+
+backend_name = "ovh-sg-vps1"
+http_host = "0.0.0.0"
+http_port = 8080
+hello_name = "localhost"
+from_email = "hello@localhost"
+smtp_timeout = 10
+allow_client_overrides = false
+webdriver_addr = "http://localhost:9515"
+
+[webdriver]
+
+[overrides]
+
+[overrides.proxies]
+
+# Verify Hotmail / Outlook B2C directly over SMTP instead of Headless Chromium
+# (Headless Chromium frequently crashes or hangs >60s inside containerized VPS).
+[overrides.hotmailb2c]
+type = "smtp"
+smtp_port = 25
+retries = 1
+smtp_timeout = { secs = 10, nanos = 0 }
+
+# Verify Yahoo / Yahoo India via Yahoo signup-validate HTTP API (#1691) instead
+# of Headless Chromium (<1s response vs 60s+ headless timeout).
+[overrides.yahoo]
+type = "api"
+
+[throttle]
+max_requests_per_second = 15
+max_requests_per_minute = 300
+max_requests_per_hour = 10000
+max_requests_per_day = 100000
+
+[worker]
+enable = false
+
+[worker.rabbitmq]
+url = "amqp://guest:guest@localhost:5672"
+concurrency = 5

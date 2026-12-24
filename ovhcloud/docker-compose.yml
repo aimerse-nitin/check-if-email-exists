@@ -9,15 +9,13 @@
 
 services:
   reacher:
-    # Uses the prebuilt multi-arch image by default (deploys in seconds).
-    # To build directly from this forked repo instead (recommended if you need
-    # unreleased master fixes such as Yahoo signup-validate #1691), comment
-    # `image:` and uncomment `build:` below (8 GB RAM VPS-2 builds cleanly;
-    # on 4 GB RAM VPS-1 add >=4 GB swap first).
-    image: ${REACHER_IMAGE:-reacherhq/backend:latest}
-    # build:
-    #   context: ..
-    #   dockerfile: backend/Dockerfile
+    # Builds directly from this forked repo so Yahoo signup-validate API (#1691)
+    # and strict allow_client_overrides security fixes are always included.
+    # On 4 GB RAM VPS-1 add >=4 GB swap before running `docker compose build`.
+    image: ${REACHER_IMAGE:-reacher-ovh:local}
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     shm_size: "512m"
     cap_drop:
@@ -26,6 +24,8 @@ services:
       - no-new-privileges:true
     pids_limit: 256
     mem_limit: 2048m
+    volumes:
+      - ./backend_config.toml:/home/reacher/backend_config.toml:ro
     environment:
       PORT: "8080"
       RUST_LOG: "${RUST_LOG:-reacher=info}"
@@ -35,12 +35,14 @@ services:
       RCH__HEADER_SECRET: "${RCH__HEADER_SECRET}"
       RCH__HELLO_NAME: "${RCH__HELLO_NAME}"
       RCH__FROM_EMAIL: "${RCH__FROM_EMAIL}"
-      RCH__SMTP_TIMEOUT: "${RCH__SMTP_TIMEOUT:-12}"
+      RCH__OVERRIDES__HOTMAILB2C__HELLO_NAME: "${RCH__HELLO_NAME}"
+      RCH__OVERRIDES__HOTMAILB2C__FROM_EMAIL: "${RCH__FROM_EMAIL}"
+      RCH__SMTP_TIMEOUT: "${RCH__SMTP_TIMEOUT:-10}"
       # Server-side throttle enforced natively on POST /v1/check_email
-      RCH__THROTTLE__MAX_REQUESTS_PER_SECOND: "${RCH__THROTTLE__MAX_REQUESTS_PER_SECOND:-1}"
-      RCH__THROTTLE__MAX_REQUESTS_PER_MINUTE: "${RCH__THROTTLE__MAX_REQUESTS_PER_MINUTE:-15}"
-      RCH__THROTTLE__MAX_REQUESTS_PER_HOUR: "${RCH__THROTTLE__MAX_REQUESTS_PER_HOUR:-600}"
-      RCH__THROTTLE__MAX_REQUESTS_PER_DAY: "${RCH__THROTTLE__MAX_REQUESTS_PER_DAY:-12000}"
+      RCH__THROTTLE__MAX_REQUESTS_PER_SECOND: "${RCH__THROTTLE__MAX_REQUESTS_PER_SECOND:-15}"
+      RCH__THROTTLE__MAX_REQUESTS_PER_MINUTE: "${RCH__THROTTLE__MAX_REQUESTS_PER_MINUTE:-300}"
+      RCH__THROTTLE__MAX_REQUESTS_PER_HOUR: "${RCH__THROTTLE__MAX_REQUESTS_PER_HOUR:-10000}"
+      RCH__THROTTLE__MAX_REQUESTS_PER_DAY: "${RCH__THROTTLE__MAX_REQUESTS_PER_DAY:-100000}"
       RCH__WORKER__ENABLE: "false"
     expose:
       - "8080"
